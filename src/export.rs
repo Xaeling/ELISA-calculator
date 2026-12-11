@@ -97,7 +97,7 @@ const X_STEP: f64 = 50.0;
 const Y_STEP: f64 = 0.5;
 
 /// R² 可信度等级
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum R2Grade {
     /// R² ≥ 0.99：可信度高
     High,
@@ -660,8 +660,10 @@ mod tests {
         assert_eq!(r2_grade(0.9499), R2Grade::Low);
         assert_eq!(r2_grade(0.0), R2Grade::Low);
         // 非有限值按最低处理（不应 panic）
+        // +∞ 只会在 SST=0（所有 Y 相同、R² 无定义）这类退化解上出现，没有“可信”可言
         assert_eq!(r2_grade(f64::NAN), R2Grade::Low);
-        assert_eq!(r2_grade(f64::INFINITY), R2Grade::High);
+        assert_eq!(r2_grade(f64::INFINITY), R2Grade::Low);
+        assert_eq!(r2_grade(f64::NEG_INFINITY), R2Grade::Low);
     }
 
     #[test]

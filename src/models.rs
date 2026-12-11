@@ -499,7 +499,15 @@ pub fn fit(model: Model, raw: &[(f64, f64)]) -> Option<FitResult> {
             let c = poly_fit(&xs, &ys, deg)?;
             let mut eq = format!("Y = {}", fmt(c[0]));
             for (i, ci) in c.iter().enumerate().skip(1) {
-                eq.push_str(&format!(" {:+}·X^{}", fmt(*ci), i));
+                let v = fmt(*ci);
+                // fmt() 出来的正数不带正号，这里补上，负号已经有了
+                let sign = if v.starts_with('-') { "" } else { "+" };
+                let term = if i == 1 {
+                    format!("{}·X", v)
+                } else {
+                    format!("{}·X^{}", v, i)
+                };
+                eq.push_str(&format!(" {}{}", sign, term));
             }
             let params: Vec<(String, f64)> = c
                 .iter()
@@ -963,7 +971,8 @@ mod tests {
             .collect();
         let r = fit(Model::Logistic1, &pts).unwrap();
         assert!(r.r2 > 0.9999, "r2={}", r.r2);
-        let c = r.params[2].1.exp();
+        // params 里已经是还原后的实际值（C），内部参数向量的对数化不外露
+        let c = r.params[2].1;
         assert!((c - 50.0).abs() < 1.0, "C={}", c);
         assert!((r.params[3].1 - 1.5).abs() < 0.05, "B={}", r.params[3].1);
     }
@@ -981,7 +990,8 @@ mod tests {
             })
             .collect();
         let r = fit(Model::Hill, &pts).unwrap();
-        let k = r.params[2].1.exp();
+        // 同上：params["k"] 已是 exp(p[2]) 之后的实际浓度
+        let k = r.params[2].1;
         assert!((k - 30.0).abs() / 30.0 < 0.1, "k={}", k);
     }
 
@@ -1067,11 +1077,11 @@ mod tests {
             canonicalize(kind, &mut p);
             assert!(sse < 1e-14, "{}: SSE = {} 未收敛到精确解", name, sse);
 
-            let (_, got) = describe_curve(kind, &p);
-            let (_, want) = describe_curve(kind, &p_true);
-            for (g, w) in got.iter().zip(want.iter()) {
+            let (got, _, _) = describe_curve(kind, &p);
+            let (want, _, _) = describe_curve(kind, &p_true);
+            for ((gname, g), (_, w)) in got.iter().zip(want.iter()) {
                 let rel = (g - w).abs() / w.abs().max(1e-9);
-                assert!(rel < 1e-4, "{}: 还原 {} vs 真值 {} (相对误差 {})", name, g, w, rel);
+                assert!(rel < 1e-4, "{}: 参数 {} 还原 {} vs 真值 {} (相对误差 {})", name, gname, g, w, rel);
             }
         }
     }
@@ -1111,7 +1121,7 @@ mod tests {
     fn logit_log_scale_is_detected() {
         // Y 为比例(0~1) 与 百分比(0~100) 都应被正确识别
         let (a_t, b_t) = (2.0f64, -1.5f64);
-        let xs = [1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0];
+        let xs = [1.0f64, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0];
         for scale in [1.0f64, 100.0] {
             let pts: Vec<(f64, f64)> = xs
                 .iter()
@@ -1302,7 +1312,7 @@ mod tests {
             })
             .collect();
         let r = fit(Model::Exponential, &pts).unwrap();
-        let roots = solve_x(&r, 3.0 * (0.5 * 2.0).exp() + 1.0);
+        let roots = solve_x(&r, 3.0f64 * (0.5f64 * 2.0).exp() + 1.0);
         assert_eq!(roots.len(), 1, "{:?}", roots);
         assert!((roots[0] - 2.0).abs() < 1e-3, "{:?}", roots);
     }
