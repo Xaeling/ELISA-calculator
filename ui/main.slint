@@ -93,6 +93,16 @@ global Theme {
     out property <color> popup-shadow: dark ? #00000070 : #16202e33;
     out property <color> popup-hover: dark ? #2c333d : #f0f4fa;
     out property <color> sep: dark ? #39414d : #dfe4ec;           // 分隔线
+
+    // ---- 窗口标题栏按钮（Fluent / WinUI 3 配色）----
+    // 悬停/按下用**半透明**黑（浅色主题）或白（深色主题），自动叠在任意底色上。
+    out property <color> cap-glyph: dark ? #ffffff : #1a1a1a;
+    out property <color> cap-hover: dark ? #ffffff14 : #0000000f;
+    out property <color> cap-pressed: dark ? #ffffff22 : #0000001c;
+    // 关闭按钮：悬停/按下为 Windows 11 的红色，字形转白
+    out property <color> cap-close-hover: #c42b1c;
+    out property <color> cap-close-pressed: #b02a1c;
+    out property <color> cap-close-glyph: #ffffff;
 }
 
 export struct KV {
@@ -119,18 +129,11 @@ export struct CalcRow {
 }
 
 // ---------------- 自绘按钮（颜色完全自控，避免深色/浅色主题下文字看不清） ----------------
-/// 下拉框的“当前展开者”：**全局单例**。
-///
-/// 为什么用 global：Slint 的 PopupWindow **没有 closed 回调**，点击弹窗外部时
-/// 关闭动作由 Slint 执行、我们无法感知。因此改为：
-///   · 弹窗的关闭仍交给 Slint（`close-policy: close-on-click`，且该点击会
-///     **下传**给下方元素，所以点一次就能同时“关闭弹窗 + 触发目标控件”）；
-///   · 展开状态由这个 global 维护，**任何**交互入口（按钮、输入框、选项…）
-///     都能直接把它复位，从而让箭头方向与实际状态一致。
-/// 组件内也能读写，无需层层回调。
-global DdState {
-    in-out property <int> open-id: -1;   // -1 = 没有下拉框展开
-}
+// 下拉框“是否展开”的唯一状态源是 PopupWindow 自带的 `is-open`：
+//   运行时会在弹窗被任何方式关闭时把它同步回 false（点击外部、选中选项、
+//   程序调用 close()、Esc、窗口失焦…），因此不需要、也不应该再另外维护一份
+//   手工状态 —— 手工状态在“Slint 自动关闭弹窗而我们收不到通知”时会变脏，
+//   表现为箭头方向与实际状态不符、并且要“点两次”才能再打开。
 
 component MyButton inherits Rectangle {
     in property <string> text: "";
@@ -273,10 +276,6 @@ component MyButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => {
             if (root.enabled) {
-                // 任何按钮点击都视为“焦点转移”→ 复位下拉展开状态（箭头翻回）。
-                // 与 PopupWindow 配合：Slint 会关闭弹窗并把这次点击下传到这里，
-                // 所以一次点击即可同时“关闭弹窗 + 触发本按钮”。
-                DdState.open-id = -1;
                 root.clicked();
             }
         }
@@ -377,7 +376,6 @@ component MyCheckBox inherits Rectangle {
         height: 100%;
         mouse-cursor: pointer;
         clicked => {
-            DdState.open-id = -1;
             root.checked = !root.checked;
             root.toggled();
         }
@@ -432,17 +430,57 @@ component MyCheckBox inherits Rectangle {
     }
 }
 
+// ---------------- Fluent Design 风格窗口按钮 ----------------
+//
+// 造型对齐 WinUI 3 / Windows 11 标题栏：命中区 46×32、字形 10×10、1px 描边；
+// 悬停为很淡的半透明底色（关闭按钮悬停为 #C42B1C 红底 + 白字形），按下略深。
+// 字形一律用 Path 绘制，避免系统字体缺字形时显示成小方块。
+enum WinBtnKind { minimize, maximize, restore, close }
+
+component CaptionButton inherits Rectangle {
+    in property <WinBtnKind> kind: WinBtnKind.minimize;
+    callback clicked();
+
+    width: 46px;
+    height: 32px;
+    property <bool> is-close: root.kind == WinBtnKind.close;
+
+    // 背景色直接跟着指针状态走（不设 animate —— 系统标题栏按钮是“瞬时”反馈）
+    background: root.is-close
+        ? (ta.pressed ? Theme.cap-close-pressed : (ta.has-hover ? Theme.cap-close-hover : transparent))
+        : (ta.pressed ? Theme.cap-pressed : (ta.has-hover ? Theme.cap-hover : transparent));
+
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.clicked(); }
+    }
+
+    Path {
+        x: (root.width - 10px) / 2;
+        y: (root.height - 10px) / 2;
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.kind == WinBtnKind.minimize ? "M 0 5 L 10 5"
+            : root.kind == WinBtnKind.maximize ? "M 0.5 0.5 L 9.5 0.5 L 9.5 9.5 L 0.5 9.5 Z"
+            : root.kind == WinBtnKind.restore ? "M 2.5 0.5 L 9.5 0.5 L 9.5 7.5 M 0.5 2.5 L 7.5 2.5 L 7.5 9.5 L 0.5 9.5 Z"
+            : "M 0.5 0.5 L 9.5 9.5 M 9.5 0.5 L 0.5 9.5";
+        stroke: root.is-close && ta.has-hover ? Theme.cap-close-glyph : Theme.cap-glyph;
+        stroke-width: 1px;
+    }
+}
+
 // ---------------- 自绘下拉框（现代样式：圆角 + 阴影浮层 + 自绘箭头/对勾）----------------
 component DropDown inherits Rectangle {
     in property <[string]> items;
     in property <length> drop-width: 240px;
     in-out property <int> current-index: 0;
-    /// 本下拉框的唯一编号（0..N）；-1 表示不参与
-    in property <int> dd-id: -1;
     callback selected(int);
 
-    /// 是否展开：由全局单例决定（见 DdState 的说明）
-    property <bool> open: DdState.open-id == root.dd-id && root.dd-id >= 0;
+    /// 是否展开：直接读 PopupWindow 的 `is-open`（运行时维护，见上方说明）。
+    property <bool> open: pop.is-open;
 
     height: 32px;
     width: root.drop-width;
@@ -503,18 +541,16 @@ component DropDown inherits Rectangle {
     }
 
     // TouchArea 放最后 → 位于最上层，确保点击总能命中
-    // 做成 toggle：已打开时再点一次即关闭并复位箭头
+    // 做成 toggle：已打开时再点一次即关闭并复位箭头。
+    // 状态一律以 pop.is-open 为准，不用自己记 —— 见文件上方说明。
     ta := TouchArea {
         width: 100%;
         height: 100%;
         mouse-cursor: pointer;
         clicked => {
-            if (root.open) {
-                // 已展开（或状态残留）→ 关闭
-                DdState.open-id = -1;
+            if (pop.is-open) {
                 pop.close();
             } else {
-                DdState.open-id = root.dd-id;
                 pop.show();
             }
         }
@@ -525,11 +561,11 @@ component DropDown inherits Rectangle {
     // 注意：不能把弹窗开得比窗口大来当遮罩 —— Slint 会把 PopupWindow 约束到
     // 窗口范围内，超出部分不可见，面板会被推到可视区之外（表现为“弹窗不显示”）。
     //
-    // close-policy 必须用 **close-on-click**（默认值），不能用 no-auto-close：
-    // PopupWindow 是一层覆盖全窗口的输入层，若设成 no-auto-close，点在弹窗外的
-    // 点击事件会被这层吃掉，既不关闭也不下传 —— 于是窗口内的遮罩和箭头都收不到
-    // 点击（表现为“只能点选项才能关”）。用 close-on-click 则 Slint 会关闭弹窗，
-    // 且点击仍会下传到下方的元素，我们的遮罩/箭头才能收到。
+    // close-policy 用 **close-on-click**（默认值）：
+    //   点弹窗内的选项 → 选中并关闭；点弹窗外的任意位置 → 关闭。
+    //   注意，点击弹窗外部时 Slint 会**直接吞掉这次点击**（只用来关弹窗，
+    //   不会下传给下面的元素），所以“关掉弹窗后想顺带点中某个控件”需要再点一次；
+    //   这也决定了展开状态不能在 UI 里自己记，只能读 pop.is-open。
     pop := PopupWindow {
         // 点击任意位置（弹窗内外）都关闭：保证弹窗一定会消失
         close-policy: close-on-click;
@@ -605,7 +641,6 @@ component DropDown inherits Rectangle {
                             clicked => {
                                 root.current-index = i;
                                 root.selected(i);
-                                DdState.open-id = -1;
                                 pop.close();
                             }
                         }
@@ -660,6 +695,10 @@ export component MainWindow inherits Window {
     callback win-drag-start(length, length);
     callback win-drag-move(length, length);
     callback win-drag-end();
+
+    // 由 Rust 端同步：窗口当前是否最大化（用于切换「最大化 / 还原」字形、
+    // 以及最大化时把圆角窗口收成直角）
+    in property <bool> win-maximized: false;
 
     // 由 Rust 端调用：参数为“系统当前是否为深色”，用于跟随系统明暗
     callback apply-system-theme(bool);
@@ -749,7 +788,6 @@ export component MainWindow inherits Window {
     // 由 X 计算 Y 的表格（批量）
     in-out property <[CalcRow]> xy-rows;
 
-    in-out property <string> paste-text: "";
     in-out property <string> help-text: "";
     in-out property <string> status: "就绪：录入 X（浓度/剂量）与 Y（反应值）后点击『回归/拟合』。";
 
@@ -758,8 +796,12 @@ export component MainWindow inherits Window {
     callback clear-all();
     callback copy-result();
     callback quit();
-    callback parse-paste();
-    callback read-clipboard();
+    // 粘贴导入：点按钮 / 按 Ctrl+V 都走这一条「直接读剪贴板 + 智能解析」，不再弹窗
+    callback paste-from-clipboard();
+    // Win32 层截获 Ctrl+V（剪贴板是多值数据块）后回灌的文本
+    callback paste-block(string);
+    // 切换视图（顺便让 Rust 侧知道当前视图，Ctrl+V 只在『数据输入』页生效）
+    callback set-view(int);
     callback add-rows();
     callback remove-row(int);
     // 由 Y 计算 X：编辑第 i 行输入 / 批量计算 / 剪贴板粘贴 / 复制结果列 / 加行 / 清空
@@ -783,79 +825,6 @@ export component MainWindow inherits Window {
 
     in-out property <[string]> theme-items: ["跟随系统", "浅色", "深色"];
     in-out property <int> theme-index: 0;
-
-    // 导入弹窗
-    import-pop := PopupWindow {
-        // 关键：默认 close-on-click 会在点击弹窗内部（含输入框）时立刻关闭，
-        // 导致根本来不及粘贴。改成只有点击弹窗外部才关闭。
-        close-policy: close-on-click-outside;
-        width: 620px;
-        height: 460px;
-        Rectangle {
-            width: 100%;
-            height: 100%;
-            background: Theme.panel-bg;
-            border-width: 1px;
-            border-color: Theme.border;
-            VerticalLayout {
-                padding: 10px;
-                spacing: 8px;
-                Text {
-                    text: "方式一：在 Excel 复制两列（X、Y），点下面的输入框，按 Ctrl+V；\n方式二：复制好后直接点『从剪贴板粘贴』按钮（不依赖输入框快捷键）。\n行数会自动扩展，不会截断。";
-                    font-size: 12px;
-                    color: Theme.text-dim;
-                    wrap: word-wrap;
-                }
-                Rectangle {
-                    background: Theme.input-bg;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    height: 300px;
-                    TextEdit {
-                        // 必须显式给尺寸：非布局容器内的控件默认尺寸为 0，不会自动填充
-                        width: 100%;
-                        height: 100%;
-                        // 双向绑定：编辑即写回 paste-text，无需 edited 回写
-                        text <=> root.paste-text;
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    MyButton {
-                        width: 130px;
-                        text: "从剪贴板粘贴";
-                        primary: true;
-                        clicked => {
-                            root.read-clipboard();
-                        }
-                    }
-                    MyButton {
-                        width: 110px;
-                        text: "解析填充";
-                        clicked => {
-                            root.parse-paste();
-                            import-pop.close();
-                        }
-                    }
-                    MyButton {
-                        width: 90px;
-                        text: "清空";
-                        clicked => {
-                            root.paste-text = "";
-                        }
-                    }
-                    MyButton {
-                        width: 90px;
-                        text: "关闭";
-                        clicked => {
-                            import-pop.close();
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     // 帮助弹窗
     help-pop := PopupWindow {
@@ -917,23 +886,11 @@ export component MainWindow inherits Window {
         y: 0;
         width: 100%;
         height: 100%;
-        border-radius: 12px;
+        border-radius: root.win-maximized ? 0px : 12px;
         clip: true;
         background: Theme.win-bg;
         border-width: 1px;
         border-color: Theme.border;
-
-        // 底层“空白捕获层”：**第一个**子元素 → 位于最底层。
-        // 只有点击真正的空白（上方没有任何可交互元素）时才会命中它。
-        // 作用：点击空白关闭下拉弹窗时（Slint 会把这次点击下传到这里），
-        // 复位展开状态，让箭头翻回 —— 否则箭头会一直保持“已展开”的样子。
-        bg-tap := TouchArea {
-            x: 0;
-            y: 0;
-            width: 100%;
-            height: 100%;
-            clicked => { DdState.open-id = -1; }
-        }
 
         // 必须显式给尺寸：Rectangle **不是**布局容器，子元素不会自动填充，
         // 否则 VerticalLayout 会退化到 preferred size（布局会塌掉）。
@@ -962,7 +919,8 @@ export component MainWindow inherits Window {
                 Text {
                     x: 0;
                     y: 0;
-                    width: parent.width - 70px;
+                    // 右侧留给三个 46px 的窗口按钮（共 138px）+ 18px 间隙
+                    width: parent.width - 156px;
                     height: 100%;
                     text: "ELISACalc 回归/拟合计算程序";
                     font-size: 16px;
@@ -992,108 +950,29 @@ export component MainWindow inherits Window {
                     double-clicked => { root.win-maximize(); }
                 }
 
-                // ③ 窗口控制：黄（最小化 −）→ 绿（最大化 □）→ 红（关闭 ×）
-                //    总宽 = 3×15 + 2×8 = 61px，位于右上角且垂直居中
-                HorizontalLayout {
-                    x: parent.width - 61px;
-                    y: (parent.height - 15px) / 2;
-                    width: 61px;
-                    height: 15px;
-                    spacing: 8px;
-                    alignment: center;
-
-                    // 最小化（黄，符号 −）—— 横线加长到 10px（圆圈直径 15px）
-                    Rectangle {
-                        width: 15px;
-                        height: 15px;
-                        border-radius: 7.5px;
-                        background: #febc2e;
-                        ta-min := TouchArea {
-                            width: 15px;
-                            height: 15px;
-                            clicked => { root.win-minimize(); }
-                        }
-                        Rectangle {
-                            width: 15px;
-                            height: 15px;
-                            border-radius: 7.5px;
-                            background: #00000030;
-                            visible: ta-min.has-hover;
-                        }
-                        Path {
-                            x: 2.5px;
-                            y: 6.1px;
-                            width: 10px;
-                            height: 3px;
-                            viewbox-width: 10;
-                            viewbox-height: 3;
-                            commands: "M 0 1.5 L 10 1.5";
-                            stroke: #6b4a00;
-                            stroke-width: 2px;
-                        }
-                    }
-
-                    // 最大化 / 还原（绿，符号 □）
-                    Rectangle {
-                        width: 15px;
-                        height: 15px;
-                        border-radius: 7.5px;
-                        background: #28c840;
-                        ta-max := TouchArea {
-                            width: 15px;
-                            height: 15px;
-                            clicked => { root.win-maximize(); }
-                        }
-                        Rectangle {
-                            width: 15px;
-                            height: 15px;
-                            border-radius: 7.5px;
-                            background: #00000030;
-                            visible: ta-max.has-hover;
-                        }
-                        Path {
-                            x: 3.9px;
-                            y: 3.9px;
-                            width: 7.2px;
-                            height: 7.2px;
-                            viewbox-width: 8;
-                            viewbox-height: 8;
-                            commands: "M 0.8 0.8 L 7.2 0.8 L 7.2 7.2 L 0.8 7.2 Z";
-                            stroke: #0a5c1c;
-                            stroke-width: 1.5px;
-                        }
-                    }
-
-                    // 关闭（红，符号 ×）
-                    Rectangle {
-                        width: 15px;
-                        height: 15px;
-                        border-radius: 7.5px;
-                        background: #ff5f57;
-                        ta-close := TouchArea {
-                            width: 15px;
-                            height: 15px;
-                            clicked => { root.win-close(); }
-                        }
-                        Rectangle {
-                            width: 15px;
-                            height: 15px;
-                            border-radius: 7.5px;
-                            background: #00000030;
-                            visible: ta-close.has-hover;
-                        }
-                        Path {
-                            x: 3.9px;
-                            y: 3.9px;
-                            width: 7.2px;
-                            height: 7.2px;
-                            viewbox-width: 8;
-                            viewbox-height: 8;
-                            commands: "M 0.8 0.8 L 7.2 7.2 M 7.2 0.8 L 0.8 7.2";
-                            stroke: #7a1008;
-                            stroke-width: 1.5px;
-                        }
-                    }
+                // ③ 窗口控制按钮（Fluent / WinUI 3 风格）
+                //    每个按钮 46×32（Win11 标题栏按钮的标准命中区），整组 138px 宽右对齐；
+                //    纵向与左侧标题文字**同一条中线**：行高 34，按钮 y=(34-32)/2=1，中心都在 17。
+                //    逐个绝对定位而不是塞进 HorizontalLayout —— 布局容器会给子项加约束，
+                //    直接定位能保证命中区恰好 46×32，不被压缩或拉伸。
+                CaptionButton {
+                    x: parent.width - 138px;
+                    y: (parent.height - 32px) / 2;
+                    kind: WinBtnKind.minimize;
+                    clicked => { root.win-minimize(); }
+                }
+                CaptionButton {
+                    x: parent.width - 92px;
+                    y: (parent.height - 32px) / 2;
+                    // 最大化后自动变成「还原」字形（两个叠放的方框）
+                    kind: root.win-maximized ? WinBtnKind.restore : WinBtnKind.maximize;
+                    clicked => { root.win-maximize(); }
+                }
+                CaptionButton {
+                    x: parent.width - 46px;
+                    y: (parent.height - 32px) / 2;
+                    kind: WinBtnKind.close;
+                    clicked => { root.win-close(); }
                 }
             }
 
@@ -1125,14 +1004,14 @@ export component MainWindow inherits Window {
                         MyButton {
                             text: "数据输入(E)";
                             clicked => {
-                                root.view = 0;
+                                root.set-view(0);
                             }
                         }
                         MyButton {
                             text: "回归方程(R)";
                             enabled: root.has-plot;
                             clicked => {
-                                root.view = 1;
+                                root.set-view(1);
                             }
                         }
                         HorizontalLayout {
@@ -1141,14 +1020,14 @@ export component MainWindow inherits Window {
                                 text: "由Y计算X";
                                 enabled: root.has-plot;
                                 clicked => {
-                                    root.view = 2;
+                                    root.set-view(2);
                                 }
                             }
                             MyButton {
                                 text: "由X计算Y";
                                 enabled: root.has-plot;
                                 clicked => {
-                                    root.view = 2;
+                                    root.set-view(2);
                                 }
                             }
                         }
@@ -1166,7 +1045,7 @@ export component MainWindow inherits Window {
                         LineEdit {
                             width: 240px;
                             text: root.data-name;
-                            edited(v) => { DdState.open-id = -1; 
+                            edited(v) => {
                                 root.data-name = v;
                             }
                         }
@@ -1177,7 +1056,6 @@ export component MainWindow inherits Window {
                             color: Theme.text-dim;
                         }
                         model-dd := DropDown {
-                            dd-id: 0;
                             items: root.model-items;
                             current-index: root.model-index;
                             selected(i) => {
@@ -1199,7 +1077,6 @@ export component MainWindow inherits Window {
                             color: Theme.text-dim;
                         }
                         xtf-dd := DropDown {
-                            dd-id: 1;
                             items: root.tf-items;
                             current-index: root.x-tf-index;
                             selected(i) => {
@@ -1213,7 +1090,6 @@ export component MainWindow inherits Window {
                             color: Theme.text-dim;
                         }
                         ytf-dd := DropDown {
-                            dd-id: 2;
                             items: root.tf-items;
                             current-index: root.y-tf-index;
                             selected(i) => {
@@ -1230,7 +1106,7 @@ export component MainWindow inherits Window {
                             enabled: root.blank-on;
                             placeholder-text: "本底值，多个用逗号分隔取均值";
                             text: root.blank;
-                            edited(v) => { DdState.open-id = -1; 
+                            edited(v) => {
                                 root.blank = v;
                             }
                         }
@@ -1246,7 +1122,6 @@ export component MainWindow inherits Window {
                             color: Theme.text-dim;
                         }
                         theme-dd := DropDown {
-                            dd-id: 3;
                             items: root.theme-items;
                             current-index <=> root.theme-index;
                             selected(i) => {
@@ -1312,7 +1187,8 @@ export component MainWindow inherits Window {
                         MyButton {
                             text: "粘贴 / 导入数据";
                             clicked => {
-                                import-pop.show();
+                                // 直接读剪贴板 + 智能解析，不再弹窗
+                                root.paste-from-clipboard();
                             }
                         }
                     }
@@ -1421,7 +1297,7 @@ export component MainWindow inherits Window {
                                 LineEdit {
                                     width: 140px;
                                     text: root.xs[i];
-                                    edited(v) => { DdState.open-id = -1; 
+                                    edited(v) => {
                                         root.xs[i] = v;
                                         root.fits[i] = "";
                                         root.resids[i] = "";
@@ -1431,7 +1307,7 @@ export component MainWindow inherits Window {
                                 LineEdit {
                                     width: 140px;
                                     text: root.ys[i];
-                                    edited(v) => { DdState.open-id = -1; 
+                                    edited(v) => {
                                         root.ys[i] = v;
                                         root.fits[i] = "";
                                         root.resids[i] = "";
@@ -1824,7 +1700,7 @@ export component MainWindow inherits Window {
                                             width: 150px;
                                             text: row.input;
                                             placeholder-text: "Y";
-                                            edited(v) => { DdState.open-id = -1;  root.yx-set-input(i, v); }
+                                            edited(v) => { root.yx-set-input(i, v); }
                                         }
                                         LineEdit {
                                             width: 160px;
@@ -1928,7 +1804,7 @@ export component MainWindow inherits Window {
                                             width: 150px;
                                             text: row.input;
                                             placeholder-text: "X";
-                                            edited(v) => { DdState.open-id = -1;  root.xy-set-input(i, v); }
+                                            edited(v) => { root.xy-set-input(i, v); }
                                         }
                                         LineEdit {
                                             width: 160px;
@@ -2112,7 +1988,6 @@ export component MainWindow inherits Window {
                                             color: Theme.text-dim;
                                         }
                                         fmt-dd := DropDown {
-                                            dd-id: 4;
                                             drop-width: 226px;
                                             items: root.export-formats;
                                             current-index <=> root.export-fmt-index;
@@ -2124,7 +1999,6 @@ export component MainWindow inherits Window {
                                             color: Theme.text-dim;
                                         }
                                         res-dd := DropDown {
-                                            dd-id: 5;
                                             drop-width: 226px;
                                             items: root.export-res;
                                             current-index <=> root.export-res-index;
